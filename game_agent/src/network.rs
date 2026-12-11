@@ -1,6 +1,12 @@
 use anyhow::{Result, anyhow};
-use serde::Serialize;
-use tokio::time::{Duration, sleep, timeout};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::{
+    task::JoinHandle,
+    time::{Duration, interval, sleep, timeout},
+};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 use url::Url;
 
 use crate::config::AgentConfig;
@@ -14,6 +20,29 @@ struct RegisterWorkerRequest {
 #[derive(Debug, Serialize)]
 struct HeartbeatRequest {
     active_sessions: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ControlMessage {
+    #[serde(alias = "REGISTERED")]
+    Registered,
+    #[serde(alias = "START_SESSION")]
+    StartSession {
+        session_id: String,
+        #[serde(default)]
+        game_id: Option<String>,
+        #[serde(default)]
+        game_name: Option<String>,
+        #[serde(default)]
+        client_request: Option<Value>,
+        #[serde(default)]
+        request: Option<Value>,
+    },
+    #[serde(alias = "STOP_SESSION")]
+    StopSession { session_id: String },
+    #[serde(alias = "ERROR")]
+    Error { message: String },
 }
 
 fn worker_endpoint(server_url: &str, path: &[&str]) -> Result<String> {
@@ -40,11 +69,114 @@ fn worker_endpoint(server_url: &str, path: &[&str]) -> Result<String> {
     Ok(endpoint.into())
 }
 
+fn worker_websocket_endpoint(server_url: &str) -> Result<String> {
+    let mut endpoint = Url::parse(server_url)?;
+    match endpoint.scheme() {
+        "http" => endpoint
+            .set_scheme("ws")
+            .map_err(|_| anyhow!("Invalid worker server URL"))?,
+        "https" => endpoint
+            .set_scheme("wss")
+            .map_err(|_| anyhow!("Invalid worker server URL"))?,
+        "ws" | "wss" => {}
+        scheme => return Err(anyhow!("Unsupported server URL scheme: {scheme}")),
+    }
+
+    endpoint.set_query(None);
+    endpoint.set_fragment(None);
+    endpoint
+        .path_segments_mut()
+        .map_err(|_| anyhow!("Worker server URL cannot contain path segments"))?
+        .pop_if_empty()
+        .extend(["ws", "worker"]);
+
+    Ok(endpoint.into())
+}
+
+async fn listen_for_control_messages(ws_url: String) {
+    loop {
+        println!("Connecting to worker control WebSocket at {ws_url}...");
+
+        match connect_async(&ws_url).await {
+            Ok((socket, _)) => {
+                println!("Control WebSocket connected; listening for session requests.");
+                let (_, mut read) = socket.split();
+
+                while let Some(message) = read.next().await {
+                    match message {
+                        Ok(Message::Text(text)) => {
+                            let raw = text.to_string();
+                            match serde_json::from_str::<ControlMessage>(&raw) {
+                                Ok(ControlMessage::Registered) => {
+                                    println!("Control plane confirmed worker registration.");
+                                }
+                                Ok(ControlMessage::StartSession {
+                                    session_id,
+                                    game_id,
+                                    game_name,
+                                    client_request,
+                                    request,
+                                }) => {
+                                    let game = game_name
+                                        .as_deref()
+                                        .or(game_id.as_deref())
+                                        .unwrap_or("unspecified");
+                                    println!(
+                                        "START_SESSION received: session_id={session_id}, \
+                                         game={game}, game_id={}, client_request={}",
+                                        game_id.as_deref().unwrap_or("unspecified"),
+                                        client_request
+                                            .as_ref()
+                                            .or(request.as_ref())
+                                            .map(Value::to_string)
+                                            .as_deref()
+                                            .unwrap_or("not provided")
+                                    );
+                                }
+                                Ok(ControlMessage::StopSession { session_id }) => {
+                                    println!("STOP_SESSION received: session_id={session_id}");
+                                }
+                                Ok(ControlMessage::Error { message }) => {
+                                    eprintln!("Control plane error: {message}");
+                                }
+                                Err(error) => {
+                                    eprintln!(
+                                        "Could not parse control message ({error}); payload={raw}"
+                                    );
+                                }
+                            }
+                        }
+                        Ok(Message::Close(frame)) => {
+                            println!("Control WebSocket closed by server: {frame:?}");
+                            break;
+                        }
+                        Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => {}
+                        Ok(_) => {}
+                        Err(error) => {
+                            eprintln!("Control WebSocket error: {error}");
+                            break;
+                        }
+                    }
+                }
+
+                println!("Control WebSocket disconnected.");
+            }
+            Err(error) => {
+                eprintln!("Could not connect to control WebSocket: {error}");
+            }
+        }
+
+        println!("Retrying control WebSocket in 5 seconds...");
+        sleep(Duration::from_secs(5)).await;
+    }
+}
+
 pub async fn run(config: AgentConfig) -> Result<()> {
     let http_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()?;
     let registration_url = worker_endpoint(&config.server_url, &["workers", "register"])?;
+    let websocket_url = worker_websocket_endpoint(&config.server_url)?;
     let heartbeat_url = worker_endpoint(
         &config.server_url,
         &["workers", &config.worker_id, "heartbeat"],
@@ -81,22 +213,34 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         sleep(Duration::from_secs(5)).await;
     }
 
+    let mut listener: JoinHandle<()> = tokio::spawn(listen_for_control_messages(websocket_url));
     let heartbeat = HeartbeatRequest { active_sessions: 0 };
-    loop {
-        sleep(Duration::from_secs(10)).await;
+    let mut heartbeat_interval = interval(Duration::from_secs(10));
+    heartbeat_interval.tick().await;
 
-        match timeout(
-            Duration::from_secs(4),
-            http_client.post(&heartbeat_url).json(&heartbeat).send(),
-        )
-        .await
-        {
-            Ok(Ok(response)) => match response.error_for_status() {
-                Ok(_) => println!("HTTP heartbeat sent."),
-                Err(error) => eprintln!("HTTP heartbeat failed: {error}"),
-            },
-            Ok(Err(error)) => eprintln!("HTTP heartbeat failed: {error}"),
-            Err(_) => eprintln!("HTTP heartbeat timed out"),
+    loop {
+        tokio::select! {
+            _ = heartbeat_interval.tick() => {
+                match timeout(
+                    Duration::from_secs(4),
+                    http_client.post(&heartbeat_url).json(&heartbeat).send(),
+                )
+                .await
+                {
+                    Ok(Ok(response)) => match response.error_for_status() {
+                        Ok(_) => println!("HTTP heartbeat sent."),
+                        Err(error) => eprintln!("HTTP heartbeat failed: {error}"),
+                    },
+                    Ok(Err(error)) => eprintln!("HTTP heartbeat failed: {error}"),
+                    Err(_) => eprintln!("HTTP heartbeat timed out"),
+                }
+            }
+            result = &mut listener => {
+                return match result {
+                    Ok(()) => Err(anyhow!("Control WebSocket listener stopped unexpectedly")),
+                    Err(error) => Err(anyhow!("Control WebSocket listener task failed: {error}")),
+                };
+            }
         }
     }
 }

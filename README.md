@@ -30,7 +30,7 @@ The worker ID is part of the URL, so it is not repeated in the body. The current
 
 The previous MediaMTX, RTMP publishing, and test-server setup has been removed. The next implementation step is to agree on the signaling messages that the control server can relay between the worker and the browser (offer, answer, and ICE candidates).
 
-The agent does not currently open a WebSocket at startup. Its session WebSocket routes require an assigned session ID, and this repository does not include a server API or persistent connection that tells the agent when a session is assigned. Session assignment and WebRTC signaling therefore require a matching server-side protocol before they can be handled by the agent.
+After registration, the agent connects to the persistent `GET /ws/worker` WebSocket and logs incoming session commands while continuing to send HTTP heartbeats. The control plane must implement this route and send JSON messages with a `type` of `start_session`, `stop_session`, `registered`, or `error`. A start message includes `session_id` and either `game_name` or `game_id`; optional `client_request` (or `request`) data is logged. This route is separate from the session-specific signaling routes. The control server implementation is not included in this repository, so it must support this contract for the listener to connect.
 
 ## Local Windows capture prototype
 
