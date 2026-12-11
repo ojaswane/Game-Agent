@@ -30,7 +30,13 @@ The worker ID is part of the URL, so it is not repeated in the body. The current
 
 The previous MediaMTX, RTMP publishing, and test-server setup has been removed. The next implementation step is to agree on the signaling messages that the control server can relay between the worker and the browser (offer, answer, and ICE candidates).
 
-After registration, the agent connects to the persistent `GET /ws/worker` WebSocket and logs incoming session commands while continuing to send HTTP heartbeats. The control plane must implement this route and send JSON messages with a `type` of `start_session`, `stop_session`, `registered`, or `error`. A start message includes `session_id` and either `game_name` or `game_id`; optional `client_request` (or `request`) data is logged. This route is separate from the session-specific signaling routes. The control server implementation is not included in this repository, so it must support this contract for the listener to connect.
+After registration, the agent connects to the persistent `GET /ws/worker` WebSocket and logs incoming session commands while continuing to send HTTP heartbeats. It accepts typed messages (`start_session`, `stop_session`, `registered`, or `error`) and the flat session record sent by the control plane:
+
+```json
+{"id":"session-123","client_id":"client-123","client_ip":"192.168.1.25","game_name":"RDR2","worker_id":"gaming-pc-01","status":"starting","stream_url":null,"created_at":0,"updated_at":0,"failure_reason":null}
+```
+
+For flat records it logs the session ID, client ID/IP, game name, worker, status, stream URL, timestamps, and failure reason. This route is separate from the session-specific signaling routes. The control server implementation is not included in this repository, so it must support this WebSocket contract for the listener to connect.
 
 ## Local Windows capture prototype
 

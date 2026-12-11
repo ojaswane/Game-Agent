@@ -45,6 +45,123 @@ enum ControlMessage {
     Error { message: String },
 }
 
+#[derive(Debug, Deserialize)]
+struct SessionRequest {
+    id: String,
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    client_ip: Option<String>,
+    #[serde(default)]
+    game_name: Option<String>,
+    #[serde(default)]
+    worker_id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    stream_url: Option<Value>,
+    #[serde(default)]
+    created_at: Option<Value>,
+    #[serde(default)]
+    updated_at: Option<Value>,
+    #[serde(default)]
+    failure_reason: Option<Value>,
+}
+
+fn log_control_message(raw: &str) {
+    let value: Value = match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("Control message is not valid JSON ({error}); payload={raw}");
+            return;
+        }
+    };
+
+    if value.get("type").is_none() {
+        match serde_json::from_value::<SessionRequest>(value) {
+            Ok(session) => {
+                println!(
+                    "Client session request received: session_id={}, client_id={}, \
+                     client_ip={}, game_name={}, worker_id={}, status={}, stream_url={}, \
+                     created_at={}, updated_at={}, failure_reason={}",
+                    session.id,
+                    session.client_id.as_deref().unwrap_or("not provided"),
+                    session.client_ip.as_deref().unwrap_or("not provided"),
+                    session.game_name.as_deref().unwrap_or("not provided"),
+                    session.worker_id.as_deref().unwrap_or("not provided"),
+                    session.status.as_deref().unwrap_or("not provided"),
+                    session
+                        .stream_url
+                        .as_ref()
+                        .map(Value::to_string)
+                        .as_deref()
+                        .unwrap_or("null"),
+                    session
+                        .created_at
+                        .as_ref()
+                        .map(Value::to_string)
+                        .as_deref()
+                        .unwrap_or("not provided"),
+                    session
+                        .updated_at
+                        .as_ref()
+                        .map(Value::to_string)
+                        .as_deref()
+                        .unwrap_or("not provided"),
+                    session
+                        .failure_reason
+                        .as_ref()
+                        .map(Value::to_string)
+                        .as_deref()
+                        .unwrap_or("null"),
+                );
+            }
+            Err(error) => {
+                eprintln!("Could not parse session request ({error}); payload={raw}");
+            }
+        }
+        return;
+    }
+
+    match serde_json::from_value::<ControlMessage>(value) {
+        Ok(ControlMessage::Registered) => {
+            println!("Control plane confirmed worker registration.");
+        }
+        Ok(ControlMessage::StartSession {
+            session_id,
+            game_id,
+            game_name,
+            client_request,
+            request,
+        }) => {
+            let game = game_name
+                .as_deref()
+                .or(game_id.as_deref())
+                .unwrap_or("unspecified");
+            println!(
+                "START_SESSION received: session_id={session_id}, game={game}, game_id={}, \
+                 client_request={}",
+                game_id.as_deref().unwrap_or("unspecified"),
+                client_request
+                    .as_ref()
+                    .or(request.as_ref())
+                    .map(Value::to_string)
+                    .as_deref()
+                    .unwrap_or("not provided")
+            );
+        }
+        Ok(ControlMessage::StopSession { session_id }) => {
+            println!("STOP_SESSION received: session_id={session_id}");
+        }
+        Ok(ControlMessage::Error { message }) => {
+            eprintln!("Control plane error: {message}");
+        }
+        Err(error) => {
+            eprintln!("Could not parse control message ({error}); payload={raw}");
+        }
+    }
+}
+
 fn worker_endpoint(server_url: &str, path: &[&str]) -> Result<String> {
     let mut endpoint = Url::parse(server_url)?;
     match endpoint.scheme() {
@@ -106,45 +223,7 @@ async fn listen_for_control_messages(ws_url: String) {
                     match message {
                         Ok(Message::Text(text)) => {
                             let raw = text.to_string();
-                            match serde_json::from_str::<ControlMessage>(&raw) {
-                                Ok(ControlMessage::Registered) => {
-                                    println!("Control plane confirmed worker registration.");
-                                }
-                                Ok(ControlMessage::StartSession {
-                                    session_id,
-                                    game_id,
-                                    game_name,
-                                    client_request,
-                                    request,
-                                }) => {
-                                    let game = game_name
-                                        .as_deref()
-                                        .or(game_id.as_deref())
-                                        .unwrap_or("unspecified");
-                                    println!(
-                                        "START_SESSION received: session_id={session_id}, \
-                                         game={game}, game_id={}, client_request={}",
-                                        game_id.as_deref().unwrap_or("unspecified"),
-                                        client_request
-                                            .as_ref()
-                                            .or(request.as_ref())
-                                            .map(Value::to_string)
-                                            .as_deref()
-                                            .unwrap_or("not provided")
-                                    );
-                                }
-                                Ok(ControlMessage::StopSession { session_id }) => {
-                                    println!("STOP_SESSION received: session_id={session_id}");
-                                }
-                                Ok(ControlMessage::Error { message }) => {
-                                    eprintln!("Control plane error: {message}");
-                                }
-                                Err(error) => {
-                                    eprintln!(
-                                        "Could not parse control message ({error}); payload={raw}"
-                                    );
-                                }
-                            }
+                            log_control_message(&raw);
                         }
                         Ok(Message::Close(frame)) => {
                             println!("Control WebSocket closed by server: {frame:?}");
