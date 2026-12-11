@@ -186,7 +186,7 @@ fn worker_endpoint(server_url: &str, path: &[&str]) -> Result<String> {
     Ok(endpoint.into())
 }
 
-fn worker_websocket_endpoint(server_url: &str) -> Result<String> {
+fn worker_websocket_endpoint(server_url: &str, worker_id: &str) -> Result<String> {
     let mut endpoint = Url::parse(server_url)?;
     match endpoint.scheme() {
         "http" => endpoint
@@ -205,7 +205,7 @@ fn worker_websocket_endpoint(server_url: &str) -> Result<String> {
         .path_segments_mut()
         .map_err(|_| anyhow!("Worker server URL cannot contain path segments"))?
         .pop_if_empty()
-        .extend(["ws", "worker"]);
+        .extend(["ws", "workers", worker_id]);
 
     Ok(endpoint.into())
 }
@@ -255,7 +255,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         .timeout(Duration::from_secs(3))
         .build()?;
     let registration_url = worker_endpoint(&config.server_url, &["workers", "register"])?;
-    let websocket_url = worker_websocket_endpoint(&config.server_url)?;
+    let websocket_url = worker_websocket_endpoint(&config.server_url, &config.worker_id)?;
     let heartbeat_url = worker_endpoint(
         &config.server_url,
         &["workers", &config.worker_id, "heartbeat"],

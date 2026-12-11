@@ -30,7 +30,7 @@ The worker ID is part of the URL, so it is not repeated in the body. The current
 
 The previous MediaMTX, RTMP publishing, and test-server setup has been removed. The next implementation step is to agree on the signaling messages that the control server can relay between the worker and the browser (offer, answer, and ICE candidates).
 
-After registration, the agent connects to the persistent `GET /ws/worker` WebSocket and logs incoming session commands while continuing to send HTTP heartbeats. It accepts typed messages (`start_session`, `stop_session`, `registered`, or `error`) and the flat session record sent by the control plane:
+After registration, the agent connects to the persistent `GET /ws/workers/{worker_id}` WebSocket and logs incoming session commands while continuing to send HTTP heartbeats. For example, worker `gaming-pc-01` connects to `/ws/workers/gaming-pc-01`. It accepts typed messages (`start_session`, `stop_session`, `registered`, or `error`) and the flat session record sent by the control plane:
 
 ```json
 {"id":"session-123","client_id":"client-123","client_ip":"192.168.1.25","game_name":"RDR2","worker_id":"gaming-pc-01","status":"starting","stream_url":null,"created_at":0,"updated_at":0,"failure_reason":null}
