@@ -3,25 +3,29 @@ use std::{env, process::Stdio};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
+    sync::oneshot,
     time::{Duration, timeout},
 };
 
-// ffmpeg -f gdigrab -framerate 60 -i desktop -an -vf scale=1280:720 -pix_fmt yuv420p -f rawvideo pipe:1 > NUL : COMMAND FOR POWERSHELL
-
-pub async fn ingest() -> Result<()> {
-    let video_input = env::var("GAME_CAPTURE_INPUT").unwrap_or_else(|_| "desktop".to_string());
-    let audio_device =
-        env::var("GAME_CAPTURE_AUDIO_DEVICE").unwrap_or_else(|_| "default".to_string());
-    let output = env::var("GAME_CAPTURE_OUTPUT").unwrap_or_else(|_| "capture.mp4".to_string());
-
-    let width = 1280usize;
-    let height = 720usize;
-
-    // YUV420P: 1.5 bytes per pixel.
-    let frame_size = width * height * 3 / 2;
+pub async fn ingest(game_name: &str, mut stop: oneshot::Receiver<()>) -> Result<()> {
+    let default_input = if game_name.eq_ignore_ascii_case("desktop") {
+        "desktop".to_string()
+    } else {
+        format!("title={game_name}")
+    };
+    let video_input = env::var("GAME_CAPTURE_INPUT").unwrap_or(default_input);
 
     let mut child = Command::new("ffmpeg")
         .args([
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-f",
+            "gdigrab",
+            "-framerate",
+            "60",
+            "-i",
+            &video_input,
             "-vf",
             "scale=1280:720",
             "-an",
@@ -42,79 +46,73 @@ pub async fn ingest() -> Result<()> {
             "-f",
             "h264",
             "pipe:1",
-            "-hide_banner",
-            "-loglevel",
-            "warning",
-            "-f",
-            "gdigrab",
-            "-framerate",
-            "60",
-            "-i",
-            &video_input,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
+        .kill_on_drop(true)
         .spawn()
-        .context("Could not start FFmpeg. ")?;
+        .context("Could not start FFmpeg. Make sure ffmpeg.exe is installed and on PATH.")?;
 
     let mut stdout = child
         .stdout
         .take()
         .context("Could not access FFmpeg output")?;
 
-    let mut frame = vec![0u8; frame_size];
-    let mut frame_number = 0u64;
+    println!("Starting capture for game '{game_name}' from input '{video_input}'.");
 
-    println!(
-        "Capturing video from {video_input} and audio from WASAPI device {audio_device} to {output}."
-    );
+    let mut buffer = [0u8; 16 * 1024];
+    let mut bytes_read = 0u64;
+    let mut stopping = false;
 
     loop {
-        match stdout.read_exact(&mut frame).await {
-            Ok(_) => {
-                frame_number += 1;
-
-                if frame_number % 60 == 0 {
-                    println!("Captured {frame_number} frames");
+        tokio::select! {
+        _ = &mut stop => {
+            stopping = true;
+            break;
+        }
+        read_result = stdout.read(&mut buffer) => {
+            match read_result {
+                Ok(0) => break,
+                Ok(count) => {
+                    bytes_read += count as u64;
                 }
-
-                // One complete YUV420P frame is now in `frame`.
-                // Next: feed frames into the video encoder/WebRTC pipeline.
+                Err(error) => return Err(error).context("Failed reading encoded video from FFmpeg"),
+                }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                break;
-            }
-            Err(error) => return Err(error.into()),
         }
     }
 
-    tokio::select! {
-        result = child.wait() => {
-            let status = result.context("Failed while waiting for FFmpeg")?;
-            if status.success() {
-                Ok(())
+    if stopping {
+        println!("Stopping capture for '{game_name}' after reading {bytes_read} encoded bytes.");
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(b"q\n")
+                .await
+                .context("Failed to stop FFmpeg gracefully")?;
+        }
 
-            } else {
-                Err(anyhow!("FFmpeg exited with status {status}"))
+        match timeout(Duration::from_secs(10), child.wait()).await {
+            Ok(Ok(status)) if status.success() => Ok(()),
+            Ok(Ok(status)) => Err(anyhow!("FFmpeg exited with status {status}")),
+            Ok(Err(error)) => Err(error).context("Failed while waiting for FFmpeg to stop"),
+            Err(_) => {
+                child.kill().await.context("Failed to terminate FFmpeg")?;
+                let _ = child.wait().await;
+                Err(anyhow!("FFmpeg did not stop within 10 seconds"))
             }
         }
-        signal = tokio::signal::ctrl_c() => {
-            signal.context("Failed to listen for Ctrl+C")?;
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(b"q\n").await.context("Failed to stop FFmpeg gracefully")?;
-            }
-
-            match timeout(Duration::from_secs(10), child.wait()).await {
-                Ok(Ok(status)) if status.success() => Ok(()),
-                Ok(Ok(status)) => Err(anyhow!("FFmpeg exited with status {status}")),
-                Ok(Err(error)) => Err(error).context("Failed while waiting for FFmpeg to stop"),
-                Err(_) => {
-                    child.kill().await.context("Failed to terminate FFmpeg")?;
-                    let _ = child.wait().await;
-                    Err(anyhow!("FFmpeg did not stop within 10 seconds"))
-                }
-            }
+    } else {
+        let status = child
+            .wait()
+            .await
+            .context("Failed while waiting for FFmpeg")?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(anyhow!(
+                "FFmpeg exited with status {status} after reading {bytes_read} encoded bytes"
+            ))
         }
     }
 }

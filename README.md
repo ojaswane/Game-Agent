@@ -40,22 +40,20 @@ For flat records it logs the session ID, client ID/IP, game name, worker, status
 
 ## Local Windows capture prototype
 
-Install FFmpeg with the `gdigrab` and `wasapi` inputs, and `libx264` and AAC encoders available on `PATH`, then run:
-
-```powershell
-cargo run -- --capture
-```
-
-This captures the desktop at 60 fps and the default Windows playback device's loopback audio into `capture.mp4` in the current directory. The audio is the whole output-device mix, not isolated to the game. Press Ctrl+C to stop and finalize the MP4. To capture a window by its title, choose a WASAPI device, and/or change the output path:
+Install FFmpeg with the `gdigrab` input and `libx264` encoder available on `PATH`. A received `starting` session now starts the ingest task with the session's `game_name`; FFmpeg uses it as a `gdigrab` window title (`title=<game_name>`). `GAME_CAPTURE_INPUT` can override that input when the server's game name differs from the actual window title.
 
 ```powershell
 $env:GAME_CAPTURE_INPUT = "title=Red Dead Redemption 2"
-$env:GAME_CAPTURE_AUDIO_DEVICE = "default"
-$env:GAME_CAPTURE_OUTPUT = "D:\captures\game.mp4"
+cargo run
+```
+
+To test capture without a control-plane session, set `GAME_CAPTURE_GAME` and run the standalone mode. Ctrl+C stops it:
+
+```powershell
 cargo run -- --capture
 ```
 
-Set `GAME_CAPTURE_AUDIO_DEVICE` to a WASAPI playback-device name to capture that device instead of the default. Use FFmpeg's WASAPI device listing to find available names. This is a local file-capture prototype only; it does not yet send video over WebRTC.
+The ingest task currently reads encoded H.264 bytes from FFmpeg and logs capture start/stop; it does not yet save a file, capture audio, or send the video over WebRTC.
 
 ## Windows GNU Rust toolchain
 

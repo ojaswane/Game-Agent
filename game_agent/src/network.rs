@@ -2,7 +2,9 @@ use anyhow::{Result, anyhow};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use tokio::{
+    sync::oneshot,
     task::JoinHandle,
     time::{Duration, interval, sleep, timeout},
 };
@@ -68,31 +70,43 @@ struct SessionRequest {
     failure_reason: Option<Value>,
 }
 
-fn log_control_message(raw: &str) {
+enum SessionAction {
+    Start {
+        session_id: String,
+        game_name: String,
+    },
+    Stop {
+        session_id: String,
+    },
+}
+
+fn log_control_message(raw: &str) -> Option<SessionAction> {
     let value: Value = match serde_json::from_str(raw) {
         Ok(value) => value,
         Err(error) => {
             eprintln!("Control message is not valid JSON ({error}); payload={raw}");
-            return;
+            return None;
         }
     };
 
     if value.get("type").is_none() {
         match serde_json::from_value::<SessionRequest>(value) {
             Ok(session) => {
+                let session_id = session.id;
                 let game_name = session.game_name;
                 let client_ip = session.client_ip;
+                let status = session.status;
 
                 println!(
                     "Client session request received: session_id={}, client_id={}, \
                      client_ip={}, game_name={}, worker_id={}, status={}, stream_url={}, \
                      created_at={}, updated_at={}, failure_reason={}",
-                    session.id,
+                    session_id,
                     session.client_id.as_deref().unwrap_or("not provided"),
                     client_ip.as_deref().unwrap_or("not provided"),
                     game_name.as_deref().unwrap_or("not provided"),
                     session.worker_id.as_deref().unwrap_or("not provided"),
-                    session.status.as_deref().unwrap_or("not provided"),
+                    status.as_deref().unwrap_or("not provided"),
                     session
                         .stream_url
                         .as_ref()
@@ -118,17 +132,31 @@ fn log_control_message(raw: &str) {
                         .as_deref()
                         .unwrap_or("null"),
                 );
+
+                if status.as_deref() == Some("starting") {
+                    if let Some(game_name) = game_name.filter(|name| !name.trim().is_empty()) {
+                        return Some(SessionAction::Start {
+                            session_id,
+                            game_name,
+                        });
+                    }
+
+                    eprintln!(
+                        "Session {session_id} is starting but has no game_name; capture not started."
+                    );
+                }
             }
             Err(error) => {
                 eprintln!("Could not parse session request ({error}); payload={raw}");
             }
         }
-        return;
+        return None;
     }
 
     match serde_json::from_value::<ControlMessage>(value) {
         Ok(ControlMessage::Registered) => {
             println!("Control plane confirmed worker registration.");
+            None
         }
         Ok(ControlMessage::StartSession {
             session_id,
@@ -137,14 +165,10 @@ fn log_control_message(raw: &str) {
             client_request,
             request,
         }) => {
-            let game = game_name
-                .as_deref()
-                .or(game_id.as_deref())
-                .unwrap_or("unspecified");
+            let game_name = game_name.or(game_id);
             println!(
-                "START_SESSION received: session_id={session_id}, game={game}, game_id={}, \
-                 client_request={}",
-                game_id.as_deref().unwrap_or("unspecified"),
+                "START_SESSION received: session_id={session_id}, game_name={}, client_request={}",
+                game_name.as_deref().unwrap_or("not provided"),
                 client_request
                     .as_ref()
                     .or(request.as_ref())
@@ -152,15 +176,30 @@ fn log_control_message(raw: &str) {
                     .as_deref()
                     .unwrap_or("not provided")
             );
+            match game_name.filter(|name| !name.trim().is_empty()) {
+                Some(game_name) => Some(SessionAction::Start {
+                    session_id,
+                    game_name,
+                }),
+                None => {
+                    eprintln!(
+                        "START_SESSION {session_id} did not include a game name; capture not started."
+                    );
+                    None
+                }
+            }
         }
         Ok(ControlMessage::StopSession { session_id }) => {
             println!("STOP_SESSION received: session_id={session_id}");
+            Some(SessionAction::Stop { session_id })
         }
         Ok(ControlMessage::Error { message }) => {
             eprintln!("Control plane error: {message}");
+            None
         }
         Err(error) => {
             eprintln!("Could not parse control message ({error}); payload={raw}");
+            None
         }
     }
 }
@@ -214,6 +253,8 @@ fn worker_websocket_endpoint(server_url: &str, worker_id: &str) -> Result<String
 }
 
 async fn listen_for_control_messages(ws_url: String) {
+    let mut captures: HashMap<String, oneshot::Sender<()>> = HashMap::new();
+
     loop {
         println!("Connecting to worker control WebSocket at {ws_url}...");
 
@@ -226,7 +267,48 @@ async fn listen_for_control_messages(ws_url: String) {
                     match message {
                         Ok(Message::Text(text)) => {
                             let raw = text.to_string();
-                            log_control_message(&raw);
+                            captures.retain(|_, stop| !stop.is_closed());
+                            match log_control_message(&raw) {
+                                Some(SessionAction::Start {
+                                    session_id,
+                                    game_name,
+                                }) => {
+                                    if captures.contains_key(&session_id) {
+                                        println!(
+                                            "Capture already running for session {session_id}; ignoring duplicate assignment."
+                                        );
+                                        continue;
+                                    }
+
+                                    println!(
+                                        "Starting ingest for session {session_id}, game '{game_name}'."
+                                    );
+                                    let (stop_tx, stop_rx) = oneshot::channel();
+                                    captures.insert(session_id.clone(), stop_tx);
+                                    tokio::spawn(async move {
+                                        if let Err(error) =
+                                            crate::ingest::ingest(&game_name, stop_rx).await
+                                        {
+                                            eprintln!(
+                                                "Ingest failed for session {session_id} (game '{game_name}'): {error:#}"
+                                            );
+                                        }
+                                    });
+                                }
+                                Some(SessionAction::Stop { session_id }) => {
+                                    if let Some(stop) = captures.remove(&session_id) {
+                                        let _ = stop.send(());
+                                        println!(
+                                            "Requested ingest shutdown for session {session_id}."
+                                        );
+                                    } else {
+                                        println!(
+                                            "No active ingest found for stopped session {session_id}."
+                                        );
+                                    }
+                                }
+                                None => {}
+                            }
                         }
                         Ok(Message::Close(frame)) => {
                             println!("Control WebSocket closed by server: {frame:?}");
