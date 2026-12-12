@@ -80,14 +80,17 @@ fn log_control_message(raw: &str) {
     if value.get("type").is_none() {
         match serde_json::from_value::<SessionRequest>(value) {
             Ok(session) => {
+                let game_name = session.game_name;
+                let client_ip = session.client_ip;
+
                 println!(
                     "Client session request received: session_id={}, client_id={}, \
                      client_ip={}, game_name={}, worker_id={}, status={}, stream_url={}, \
                      created_at={}, updated_at={}, failure_reason={}",
                     session.id,
                     session.client_id.as_deref().unwrap_or("not provided"),
-                    session.client_ip.as_deref().unwrap_or("not provided"),
-                    session.game_name.as_deref().unwrap_or("not provided"),
+                    client_ip.as_deref().unwrap_or("not provided"),
+                    game_name.as_deref().unwrap_or("not provided"),
                     session.worker_id.as_deref().unwrap_or("not provided"),
                     session.status.as_deref().unwrap_or("not provided"),
                     session
