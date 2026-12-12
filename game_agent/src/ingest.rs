@@ -92,7 +92,20 @@ pub async fn ingest(game_name: &str, mut stop: oneshot::Receiver<()>) -> Result<
                 .context("Failed to stop FFmpeg gracefully")?;
         }
 
-        match timeout(Duration::from_secs(10), child.wait()).await {
+        let wait_result = timeout(Duration::from_secs(10), async {
+            loop {
+                match stdout.read(&mut buffer).await {
+                    Ok(0) => break,
+                    Ok(count) => bytes_read += count as u64,
+                    Err(error) => return Err(error),
+                }
+            }
+
+            child.wait().await
+        })
+        .await;
+
+        match wait_result {
             Ok(Ok(status)) if status.success() => Ok(()),
             Ok(Ok(status)) => Err(anyhow!("FFmpeg exited with status {status}")),
             Ok(Err(error)) => Err(error).context("Failed while waiting for FFmpeg to stop"),

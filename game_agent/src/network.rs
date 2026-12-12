@@ -399,6 +399,37 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                     Err(_) => eprintln!("HTTP heartbeat timed out"),
                 }
             }
+
+            #[cfg(test)]
+            mod tests {
+                use super::{SessionAction, log_control_message};
+
+                #[test]
+                fn starting_session_record_produces_capture_action() {
+                    let action = log_control_message(
+                        r#"{"id":"session-123","client_ip":"192.168.1.4","game_name":"RDR2","status":"starting"}"#,
+                    );
+
+                    match action {
+                        Some(SessionAction::Start {
+                            session_id,
+                            game_name,
+                        }) => {
+                            assert_eq!(session_id, "session-123");
+                            assert_eq!(game_name, "RDR2");
+                        }
+                        _ => panic!("expected a capture start action"),
+                    }
+                }
+
+                #[test]
+                fn non_starting_session_record_does_not_start_capture() {
+                    let action = log_control_message(
+                        r#"{"id":"session-123","game_name":"RDR2","status":"running"}"#,
+                    );
+                    assert!(action.is_none());
+                }
+            }
             result = &mut listener => {
                 return match result {
                     Ok(()) => Err(anyhow!("Control WebSocket listener stopped unexpectedly")),
