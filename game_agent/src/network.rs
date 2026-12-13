@@ -399,7 +399,8 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                     Err(_) => eprintln!("HTTP heartbeat timed out"),
                 }
             }
-
+            
+            // only for the testing pusrpose
             #[cfg(test)]
             mod tests {
                 use super::{SessionAction, log_control_message};
