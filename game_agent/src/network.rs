@@ -281,13 +281,26 @@ async fn listen_for_control_messages(ws_url: String) {
                                     }
 
                                     println!(
-                                        "Starting ingest for session {session_id}, game '{game_name}'."
+                                        "Looking up configured executable for session {session_id}, game '{game_name}'."
+                                    );
+                                    let game = match crate::gamedata::resolve_game(&game_name) {
+                                        Ok(game) => game,
+                                        Err(error) => {
+                                            eprintln!(
+                                                "Cannot start session {session_id}: {error:#}"
+                                            );
+                                            continue;
+                                        }
+                                    };
+                                    println!(
+                                        "Resolved '{}' to executable {}.",
+                                        game.name,
+                                        game.executable_path.display()
                                     );
                                     let (stop_tx, stop_rx) = oneshot::channel();
                                     captures.insert(session_id.clone(), stop_tx);
                                     tokio::spawn(async move {
-                                        if let Err(error) =
-                                            crate::ingest::ingest(&game_name, stop_rx).await
+                                        if let Err(error) = crate::ingest::ingest(game, stop_rx).await
                                         {
                                             eprintln!(
                                                 "Ingest failed for session {session_id} (game '{game_name}'): {error:#}"
@@ -399,43 +412,42 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                     Err(_) => eprintln!("HTTP heartbeat timed out"),
                 }
             }
-            
-            // only for the testing pusrpose
-            #[cfg(test)]
-            mod tests {
-                use super::{SessionAction, log_control_message};
-
-                #[test]
-                fn starting_session_record_produces_capture_action() {
-                    let action = log_control_message(
-                        r#"{"id":"session-123","client_ip":"192.168.1.4","game_name":"RDR2","status":"starting"}"#,
-                    );
-
-                    match action {
-                        Some(SessionAction::Start {
-                            session_id,
-                            game_name,
-                        }) => {
-                            assert_eq!(session_id, "session-123");
-                            assert_eq!(game_name, "RDR2");
-                        }
-                        _ => panic!("expected a capture start action"),
-                    }
-                }
-
-                #[test]
-                fn non_starting_session_record_does_not_start_capture() {
-                    let action = log_control_message(
-                        r#"{"id":"session-123","game_name":"RDR2","status":"running"}"#,
-                    );
-                    assert!(action.is_none());
-                }
-            }
             result = &mut listener => {
                 return match result {
                     Ok(()) => Err(anyhow!("Control WebSocket listener stopped unexpectedly")),
                     Err(error) => Err(anyhow!("Control WebSocket listener task failed: {error}")),
                 };
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::{SessionAction, log_control_message};
+
+            #[test]
+            fn starting_session_record_produces_capture_action() {
+                let action = log_control_message(
+                    r#"{"id":"session-123","client_ip":"192.168.1.4","game_name":"RDR2","status":"starting"}"#,
+                );
+
+                match action {
+                    Some(SessionAction::Start {
+                        session_id,
+                        game_name,
+                    }) => {
+                        assert_eq!(session_id, "session-123");
+                        assert_eq!(game_name, "RDR2");
+                    }
+                    _ => panic!("expected a capture start action"),
+                }
+            }
+
+            #[test]
+            fn non_starting_session_record_does_not_start_capture() {
+                let action = log_control_message(
+                    r#"{"id":"session-123","game_name":"RDR2","status":"running"}"#,
+                );
+                assert!(action.is_none());
             }
         }
     }

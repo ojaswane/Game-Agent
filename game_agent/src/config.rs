@@ -1,4 +1,5 @@
-use std::env;
+use anyhow::{Context, Result};
+use std::{env, path::Path};
 
 pub struct AgentConfig {
     pub server_url: String,
@@ -7,6 +8,19 @@ pub struct AgentConfig {
 }
 
 impl AgentConfig {
+    pub fn load_local_env() -> Result<()> {
+        let env_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(".env");
+
+        if env_path.is_file() {
+            dotenvy::from_path(&env_path)
+                .with_context(|| format!("Could not load {}", env_path.display()))?;
+        }
+
+        Ok(())
+    }
+
     pub fn from_env() -> Self {
         Self {
             server_url: env::var("SERVER_URL")

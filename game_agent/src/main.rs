@@ -1,4 +1,5 @@
 mod config;
+mod gamedata;
 mod ingest;
 mod network;
 mod worker;
@@ -7,9 +8,11 @@ use config::AgentConfig;
 use worker::Worker;
 
 async fn run_capture_cli() -> anyhow::Result<()> {
-    let game_name = std::env::var("GAME_CAPTURE_GAME").unwrap_or_else(|_| "desktop".to_string());
+    let game_name = std::env::var("GAME_CAPTURE_GAME")
+        .unwrap_or_else(|_| "RDR2".to_string());
+    let game = gamedata::resolve_game(&game_name)?;
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-    let mut capture = tokio::spawn(async move { ingest::ingest(&game_name, stop_rx).await });
+    let mut capture = tokio::spawn(async move { ingest::ingest(game, stop_rx).await });
 
     tokio::select! {
         result = &mut capture => {
@@ -27,6 +30,8 @@ async fn run_capture_cli() -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    config::AgentConfig::load_local_env()?;
+
     if std::env::args().nth(1).as_deref() == Some("--capture") {
         return run_capture_cli().await;
     }

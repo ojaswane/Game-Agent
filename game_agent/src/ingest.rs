@@ -7,13 +7,33 @@ use tokio::{
     time::{Duration, timeout},
 };
 
-pub async fn ingest(game_name: &str, mut stop: oneshot::Receiver<()>) -> Result<()> {
-    let default_input = if game_name.eq_ignore_ascii_case("desktop") {
-        "desktop".to_string()
-    } else {
-        format!("title={game_name}")
-    };
+use crate::gamedata::GameData;
+
+pub async fn ingest(game: GameData, mut stop: oneshot::Receiver<()>) -> Result<()> {
+    let default_input = format!("title={}", game.window_title);
     let video_input = env::var("GAME_CAPTURE_INPUT").unwrap_or(default_input);
+
+    let game_directory = game
+        .executable_path
+        .parent()
+        .context("Configured game executable has no parent directory")?;
+    let mut game_process = Command::new(&game.executable_path)
+        .current_dir(game_directory)
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| {
+            format!(
+                "Could not launch {} at {}",
+                game.name,
+                game.executable_path.display()
+            )
+        })?;
+
+    println!(
+        "Launched {} ({}) for session capture.",
+        game.name,
+        game.executable_path.display()
+    );
 
     let mut child = Command::new("ffmpeg")
         .args([
@@ -59,7 +79,10 @@ pub async fn ingest(game_name: &str, mut stop: oneshot::Receiver<()>) -> Result<
         .take()
         .context("Could not access FFmpeg output")?;
 
-    println!("Starting capture for game '{game_name}' from input '{video_input}'.");
+    println!(
+        "Capturing game '{}' (id: {}) from window input '{}'.",
+        game.name, game.id, video_input
+    );
 
     let mut buffer = [0u8; 16 * 1024];
     let mut bytes_read = 0u64;
@@ -84,7 +107,10 @@ pub async fn ingest(game_name: &str, mut stop: oneshot::Receiver<()>) -> Result<
     }
 
     if stopping {
-        println!("Stopping capture for '{game_name}' after reading {bytes_read} encoded bytes.");
+        println!(
+            "Stopping capture for '{}' after reading {bytes_read} encoded bytes.",
+            game.name
+        );
         if let Some(mut stdin) = child.stdin.take() {
             stdin
                 .write_all(b"q\n")
@@ -106,12 +132,22 @@ pub async fn ingest(game_name: &str, mut stop: oneshot::Receiver<()>) -> Result<
         .await;
 
         match wait_result {
-            Ok(Ok(status)) if status.success() => Ok(()),
-            Ok(Ok(status)) => Err(anyhow!("FFmpeg exited with status {status}")),
-            Ok(Err(error)) => Err(error).context("Failed while waiting for FFmpeg to stop"),
+            Ok(Ok(status)) if status.success() => {
+                stop_game(&mut game_process).await;
+                Ok(())
+            }
+            Ok(Ok(status)) => {
+                stop_game(&mut game_process).await;
+                Err(anyhow!("FFmpeg exited with status {status}"))
+            }
+            Ok(Err(error)) => {
+                stop_game(&mut game_process).await;
+                Err(error).context("Failed while waiting for FFmpeg to stop")
+            }
             Err(_) => {
                 child.kill().await.context("Failed to terminate FFmpeg")?;
                 let _ = child.wait().await;
+                stop_game(&mut game_process).await;
                 Err(anyhow!("FFmpeg did not stop within 10 seconds"))
             }
         }
@@ -120,12 +156,21 @@ pub async fn ingest(game_name: &str, mut stop: oneshot::Receiver<()>) -> Result<
             .wait()
             .await
             .context("Failed while waiting for FFmpeg")?;
+        stop_game(&mut game_process).await;
         if status.success() {
             Ok(())
         } else {
             Err(anyhow!(
                 "FFmpeg exited with status {status} after reading {bytes_read} encoded bytes"
             ))
+        }
+    }
+}
+
+async fn stop_game(game_process: &mut tokio::process::Child) {
+    if game_process.try_wait().ok().flatten().is_none() {
+        if let Err(error) = game_process.kill().await {
+            eprintln!("Could not stop launched game process: {error}");
         }
     }
 }
