@@ -32,4 +32,14 @@ impl AgentConfig {
                 .unwrap_or(1),
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::AgentConfig;
+
+        #[test]
+        fn local_env_file_is_parseable() {
+            AgentConfig::load_local_env().expect("local .env file should parse");
+        }
+    }
 }

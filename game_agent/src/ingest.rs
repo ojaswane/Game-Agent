@@ -35,7 +35,7 @@ pub async fn ingest(game: GameData, mut stop: oneshot::Receiver<()>) -> Result<(
         game.executable_path.display()
     );
 
-    let mut child = Command::new("ffmpeg")
+    let ffmpeg_result = Command::new("ffmpeg")
         .args([
             "-hide_banner",
             "-loglevel",
@@ -71,8 +71,21 @@ pub async fn ingest(game: GameData, mut stop: oneshot::Receiver<()>) -> Result<(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
-        .spawn()
-        .context("Could not start FFmpeg. Make sure ffmpeg.exe is installed and on PATH.")?;
+        .spawn();
+    let mut child = match ffmpeg_result {
+        Ok(child) => child,
+        Err(error) => {
+            let error = anyhow::Error::new(error)
+                .context("Could not start FFmpeg. Make sure ffmpeg.exe is installed and on PATH.");
+            eprintln!(
+                "Video capture is unavailable, but {} will stay open until the session is stopped: {error:#}",
+                game.name
+            );
+            let _ = stop.await;
+            stop_game(&mut game_process).await;
+            return Err(error);
+        }
+    };
 
     let mut stdout = child
         .stdout
