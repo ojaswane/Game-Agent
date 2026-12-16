@@ -300,7 +300,8 @@ async fn listen_for_control_messages(ws_url: String) {
                                     let (stop_tx, stop_rx) = oneshot::channel();
                                     captures.insert(session_id.clone(), stop_tx);
                                     tokio::spawn(async move {
-                                        if let Err(error) = crate::ingest::ingest(game, stop_rx).await
+                                        if let Err(error) =
+                                            crate::ingest::ingest(game, stop_rx).await
                                         {
                                             eprintln!(
                                                 "Ingest failed for session {session_id} (game '{game_name}'): {error:#}"

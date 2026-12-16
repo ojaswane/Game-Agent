@@ -45,9 +45,7 @@ fn game_spec(game_name: &str) -> Option<GameSpec> {
 
 pub fn resolve_game(game_name: &str) -> Result<GameData> {
     let spec = game_spec(game_name).ok_or_else(|| {
-        anyhow!(
-            "Unsupported game '{game_name}'. Configure a supported game mapping in src/.env."
-        )
+        anyhow!("Unsupported game '{game_name}'. Configure a supported game mapping in src/.env.")
     })?;
     let executable_path = env::var_os(spec.executable_env)
         .map(PathBuf::from)
@@ -80,8 +78,14 @@ mod tests {
 
     #[test]
     fn game_names_match_configured_mappings_case_insensitively() {
-        assert_eq!(game_spec("RDR2").unwrap().executable_env, "RDR2_EXECUTABLE_PATH");
-        assert_eq!(game_spec("gta v").unwrap().executable_env, "GTA5_EXECUTABLE_PATH");
+        assert_eq!(
+            game_spec("RDR2").unwrap().executable_env,
+            "RDR2_EXECUTABLE_PATH"
+        );
+        assert_eq!(
+            game_spec("gta v").unwrap().executable_env,
+            "GTA5_EXECUTABLE_PATH"
+        );
         assert_eq!(
             game_spec("Spider-Man 2").unwrap().executable_env,
             "SPIDERMAN_2_EXECUTABLE_PATH"

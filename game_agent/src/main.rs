@@ -8,8 +8,7 @@ use config::AgentConfig;
 use worker::Worker;
 
 async fn run_capture_cli() -> anyhow::Result<()> {
-    let game_name = std::env::var("GAME_CAPTURE_GAME")
-        .unwrap_or_else(|_| "RDR2".to_string());
+    let game_name = std::env::var("GAME_CAPTURE_GAME").unwrap_or_else(|_| "RDR2".to_string());
     let game = gamedata::resolve_game(&game_name)?;
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
     let mut capture = tokio::spawn(async move { ingest::ingest(game, stop_rx).await });
