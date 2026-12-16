@@ -18,7 +18,7 @@ struct GameSpec {
 
 fn game_spec(game_name: &str) -> Option<GameSpec> {
     match game_name.trim().to_ascii_lowercase().as_str() {
-        "rdr2" | "red dead redemption 2" => Some(GameSpec {
+        "rdr2" | "rdr 2" | "red dead redemption 2" => Some(GameSpec {
             id: "rdr2",
             name: "Red Dead Redemption 2",
             window_title: "Red Dead Redemption 2",
@@ -80,6 +80,10 @@ mod tests {
     fn game_names_match_configured_mappings_case_insensitively() {
         assert_eq!(
             game_spec("RDR2").unwrap().executable_env,
+            "RDR2_EXECUTABLE_PATH"
+        );
+        assert_eq!(
+            game_spec("RDR 2").unwrap().executable_env,
             "RDR2_EXECUTABLE_PATH"
         );
         assert_eq!(
